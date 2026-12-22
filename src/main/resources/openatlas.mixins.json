@@ -8,8 +8,7 @@
     "MixinGameRenderer",
     "ClientWaypointManagerAccessor",
     "Vec3iWaypointAccessor",
-    "ChunkWaypointAccessor",
-    "BiomeManagerAccessor"
+    "ChunkWaypointAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -5,7 +5,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.network.chat.Component;
-import xpncvr.openatlas.mixin.BiomeManagerAccessor;
+import net.minecraft.world.level.biome.BiomeManager;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -48,6 +48,8 @@ public final class MapSession {
     }
 
     public static void enterLevel(ClientLevel level) {
+        MapCache.INSTANCE.flushDirty();
+        DiskCache.INSTANCE.startVisit();
         if (joined()) selectWorld(level);
         dimension = level.dimension().identifier().toString();
         hasCeiling = level.dimensionType().hasCeiling();
@@ -99,6 +101,23 @@ public final class MapSession {
                 () -> Toast.show(Component.translatable("openatlas.seed.copied").getString()));
     }
 
+    public static void restoreBackup(LayerKey surface, String backup) {
+        MapCache.INSTANCE.clear();
+        DiskCache.INSTANCE.startVisit();
+        DiskCache.INSTANCE.submit(() -> {
+            String message;
+            try {
+                message = "Swapped " + DiskCache.swapBackup(surface, backup) + " map regions with the backup";
+            } catch (IOException e) {
+                OpenAtlas.LOGGER.error("Failed to restore backup {}", backup, e);
+                message = "Restoring the backup failed, see the log";
+            }
+            MapCache.INSTANCE.discard();
+            String text = message;
+            Minecraft.getInstance().execute(() -> Toast.show(text));
+        });
+    }
+
     private static void linkInto(String target, Runnable copy, Runnable after) {
         if (!target.equals(world)) return;
         MapCache.INSTANCE.clear();
@@ -129,7 +148,7 @@ public final class MapSession {
     }
 
     private static void selectWorld(ClientLevel level) {
-        long s = ((BiomeManagerAccessor) level.getBiomeManager()).openatlas$biomeZoomSeed();
+        long s = worldSeed();
         String dim = level.dimension().identifier().toString();
         String key = WorldIndex.resolve(server, world, dim, s);
         if (key.equals(world)) return;
@@ -148,6 +167,15 @@ public final class MapSession {
                 && Files.isDirectory(DiskCache.serverDir(previous).resolve(DiskCache.sanitize(dim)))
                 ? new CarryOver(previous, key, dim) : null;
         importCandidate = WorldIndex.similar(server, s);
+    }
+
+    public static boolean seedKnown() {
+        return worldSeed() != WorldIndex.NO_SEED;
+    }
+
+    private static long worldSeed() {
+        IntegratedServer sp = Minecraft.getInstance().getSingleplayerServer();
+        return sp == null ? WorldIndex.NO_SEED : BiomeManager.obfuscateSeed(sp.overworld().getSeed());
     }
 
     private static Path dimensionsFile(String w) {

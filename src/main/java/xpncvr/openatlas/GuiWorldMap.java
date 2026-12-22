@@ -1,14 +1,16 @@
 package xpncvr.openatlas;
 
 import com.mojang.blaze3d.platform.NativeImage;
+import com.mojang.blaze3d.systems.RenderSystem;
+import net.minecraft.client.gui.GuiPipeline;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.renderer.texture.ExternalTextureProvider;
+import net.minecraft.client.renderer.texture.TextureResources;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -30,6 +32,7 @@ public class GuiWorldMap extends Screen {
     private static final int MENU_ITEM_H = 12;
     private static final int HOVER_RADIUS = 6;
     private static final int EDGE_MARGIN = 6;
+    private static final int MAX_BACKUPS_SHOWN = 10;
     private static final double MIN_SCALE = 0.05, MAX_SCALE = 16.0, ZOOM_STEP = 1.25;
     private static final int MIP_HALF_REGIONS = 22;
     private static final int FADE_START = 16, FADE_END = 64;
@@ -50,7 +53,7 @@ public class GuiWorldMap extends Screen {
     private int otherDimLayer;
     private String zoomLabel;
 
-    private DynamicTexture mapTexture;
+    private TextureResources mapTexture;
     private NativeImage mapPixels;
     private int texWidth, texHeight, texScale;
     private int[] colRx = new int[0], colLx = new int[0];
@@ -175,9 +178,9 @@ public class GuiWorldMap extends Screen {
         texScale = Math.max(1, minecraft.getWindow().getGuiScale());
         texWidth = w * texScale;
         texHeight = h * texScale;
-        mapTexture = new DynamicTexture(MAP_TEXTURE_ID.toString(), texWidth, texHeight, true);
-        mapPixels = mapTexture.getPixels();
-        minecraft.getTextureManager().register(MAP_TEXTURE_ID, mapTexture);
+        mapPixels = new NativeImage(texWidth, texHeight, true);
+        mapTexture = TextureResources.from2dImage(MAP_TEXTURE_ID::toString, mapPixels);
+        minecraft.getTextureManager().registerProvider(MAP_TEXTURE_ID, new ExternalTextureProvider(mapTexture));
         colRx = new int[texWidth];
         colLx = new int[texWidth];
         lastVersion = -1;
@@ -186,6 +189,8 @@ public class GuiWorldMap extends Screen {
     private void releaseTexture() {
         if (mapTexture == null) return;
         minecraft.getTextureManager().release(MAP_TEXTURE_ID);
+        mapTexture.close();
+        mapPixels.close();
         mapTexture = null;
         mapPixels = null;
     }
@@ -196,12 +201,13 @@ public class GuiWorldMap extends Screen {
     }
 
     @Override
-    public void extractBackground(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+    public void extractBackground(GuiGraphicsExtractor g) {
         g.fill(0, 0, width, height, BG_COLOR);
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX(), mouseY = g.mouseY();
         int w = width, h = height, cx = w / 2, cy = h / 2;
         if (mapPixels == null || texWidth != w * texScale || texHeight != h * texScale
                 || texScale != Math.max(1, minecraft.getWindow().getGuiScale())) allocateTexture(w, h);
@@ -220,7 +226,7 @@ public class GuiWorldMap extends Screen {
         renderPlayer(g, cx, cy);
         renderHud(g, mouseX, mouseY, cx, cy, h);
 
-        super.extractRenderState(g, mouseX, mouseY, delta);
+        super.extractRenderState(g);
         Toast.render(g, font, cx, h - 44);
         if (menu != null) renderMenu(g, mouseX, mouseY);
     }
@@ -247,11 +253,11 @@ public class GuiWorldMap extends Screen {
         int version = MapCache.INSTANCE.version() * 31 + MipCache.versionAll();
         if (sig != lastSig || version != lastVersion) {
             paint(minRX, minRZ, visW, visH, cx, cy, mip != null ? mip.shift : 0);
-            mapTexture.upload();
+            mapPixels.writeToGpuTexture(RenderSystem.getDevice().createCommandEncoder(), mapTexture.texture());
             lastSig = sig;
             lastVersion = version;
         }
-        g.blit(RenderPipelines.GUI_TEXTURED, MAP_TEXTURE_ID, 0, 0, 0.0f, 0.0f, w, h, texWidth, texHeight, texWidth, texHeight, -1);
+        g.blit(GuiPipeline.TEXTURED, MAP_TEXTURE_ID, 0, 0, 0.0f, 0.0f, w, h, texWidth, texHeight, texWidth, texHeight, -1);
     }
 
     private int pickShift(int w, int h) {
@@ -485,6 +491,22 @@ public class GuiWorldMap extends Screen {
             items.add(new MenuItem("Teleport here", () -> teleport(viewDim, bx, standY, bz)));
             items.add(new MenuItem("Copy coordinates", () -> copyCoords(bx + " " + standY + " " + bz)));
         }
+        LayerKey surface = MapSession.surface(viewDim);
+        List<String> backups = DiskCache.listBackups(surface);
+        if (!backups.isEmpty()) items.add(new MenuItem("Undo map overwrite...", () -> openBackupMenu(mouseX, mouseY, surface, backups)));
+        showMenu(items, mouseX, mouseY);
+    }
+
+    private void openBackupMenu(int mouseX, int mouseY, LayerKey surface, List<String> backups) {
+        List<MenuItem> items = new ArrayList<>();
+        for (String b : backups.subList(0, Math.min(MAX_BACKUPS_SHOWN, backups.size()))) {
+            String when = b.substring(0, 4) + "-" + b.substring(4, 6) + "-" + b.substring(6, 8) + " " + b.substring(9, 11) + ":" + b.substring(11, 13);
+            items.add(new MenuItem("Before " + when, () -> MapSession.restoreBackup(surface, b)));
+        }
+        showMenu(items, mouseX, mouseY);
+    }
+
+    private void showMenu(List<MenuItem> items, int mouseX, int mouseY) {
         int mw = 0;
         for (MenuItem m : items) mw = Math.max(mw, font.width(m.label()));
         menuW = mw + 10;

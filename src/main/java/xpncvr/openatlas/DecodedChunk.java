@@ -83,7 +83,7 @@ public final class DecodedChunk {
 
     public Biome biome(int x, int y, int z) {
         LevelChunkSection s = section(y);
-        return s == null ? null : s.getNoiseBiome(x >> 2, (y >> 2) & 3, z >> 2).value();
+        return s == null ? null : s.getBiome(x, y & 15, z).value();
     }
 
     private LevelChunkSection section(int y) {

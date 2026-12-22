@@ -131,7 +131,12 @@ public final class MapCache {
 
     public void clear() {
         flushDirty();
+        discard();
+    }
+
+    public void discard() {
         synchronized (this) {
+            dirty.clear();
             regions.clear();
             pending.clear();
             loading.clear();

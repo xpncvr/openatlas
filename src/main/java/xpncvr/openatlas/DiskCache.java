@@ -10,8 +10,11 @@ import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -21,9 +24,13 @@ import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 public final class DiskCache {
+    private static final DateTimeFormatter VISIT_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS");
     public static final DiskCache INSTANCE = new DiskCache();
 
     public static final int REGION_PX = 512;
+
+    private static final Path BACKUP_DIR = Settings.BASE_DIR.resolve("backups");
+    private static final int REPLACED_COLUMNS = 128;
 
     private final ExecutorService io = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "openatlas-io");
@@ -31,7 +38,13 @@ public final class DiskCache {
         return t;
     });
 
+    private volatile String visit = LocalDateTime.now().format(VISIT_FORMAT);
+
     private DiskCache() {}
+
+    public void startVisit() {
+        visit = LocalDateTime.now().format(VISIT_FORMAT);
+    }
 
     public static Path serverDir(String server) {
         return Settings.BASE_DIR.resolve(sanitize(server));
@@ -51,10 +64,12 @@ public final class DiskCache {
         }
         byte[] hb = new byte[heights.length * 2];
         ByteBuffer.wrap(hb).asShortBuffer().put(heights);
+        String savedVisit = visit;
         io.execute(() -> {
             try (img) {
                 Path file = regionFile(key, rx, rz);
                 Files.createDirectories(file.getParent());
+                backup(savedVisit, key, rx, rz, hb);
                 unlink(file);
                 img.writeToFile(file);
                 for (int i = 0; i < mips.length; i++) {
@@ -135,22 +150,98 @@ public final class DiskCache {
             OpenAtlas.LOGGER.error("Failed to load region {} {},{}: {}", key, rx, rz, e.getMessage());
             return null;
         }
-        short[] h = new short[REGION_PX * REGION_PX];
-        Path hf = heightFile(key, rx, rz);
-        boolean loaded = false;
-        if (Files.exists(hf)) {
-            try (InputStream is = new GZIPInputStream(Files.newInputStream(hf))) {
-                byte[] hb = is.readAllBytes();
-                if (hb.length == h.length * 2) {
-                    ByteBuffer.wrap(hb).asShortBuffer().get(h);
-                    loaded = true;
-                }
-            } catch (IOException e) {
-                OpenAtlas.LOGGER.warn("Failed to load heights {} {},{}: {}", key, rx, rz, e.getMessage());
-            }
+        short[] h = loadHeights(key, rx, rz);
+        if (h == null) {
+            h = new short[REGION_PX * REGION_PX];
+            Arrays.fill(h, MapCache.NO_HEIGHT);
         }
-        if (!loaded) Arrays.fill(h, MapCache.NO_HEIGHT);
         return new MapCache.Region(px, h);
+    }
+
+    private static short[] loadHeights(LayerKey key, int rx, int rz) {
+        Path hf = heightFile(key, rx, rz);
+        if (!Files.exists(hf)) return null;
+        try (InputStream is = new GZIPInputStream(Files.newInputStream(hf))) {
+            byte[] hb = is.readAllBytes();
+            if (hb.length != REGION_PX * REGION_PX * 2) return null;
+            short[] h = new short[REGION_PX * REGION_PX];
+            ByteBuffer.wrap(hb).asShortBuffer().get(h);
+            return h;
+        } catch (IOException e) {
+            OpenAtlas.LOGGER.warn("Failed to load heights {} {},{}: {}", key, rx, rz, e.getMessage());
+            return null;
+        }
+    }
+
+    private static Path worldBackups(String world) {
+        return BACKUP_DIR.resolve(sanitize(world));
+    }
+
+    private static void backup(String visit, LayerKey key, int rx, int rz, byte[] newHeights) throws IOException {
+        Path file = regionFile(key, rx, rz);
+        if (!Files.exists(file)) return;
+        Path dir = worldBackups(key.server()).resolve(visit).resolve(serverDir(key.server()).relativize(layerDir(key)));
+        Path saved = dir.resolve(file.getFileName());
+        if (Files.exists(saved)) return;
+        short[] old = loadHeights(key, rx, rz);
+        if (old != null && !replacesChunk(old, newHeights)) return;
+        Files.createDirectories(dir);
+        Path hf = heightFile(key, rx, rz);
+        if (Files.exists(hf)) link(hf, dir.resolve(hf.getFileName()));
+        link(file, saved);
+    }
+
+    private static boolean replacesChunk(short[] old, byte[] newHeights) {
+        short[] now = new short[old.length];
+        ByteBuffer.wrap(newHeights).asShortBuffer().get(now);
+        int[] changed = new int[MapCache.REGION_CHUNKS * MapCache.REGION_CHUNKS];
+        for (int i = 0; i < old.length; i++) {
+            if (old[i] == MapCache.NO_HEIGHT || old[i] == now[i]) continue;
+            int chunk = (i / REGION_PX >> 4) * MapCache.REGION_CHUNKS + (i % REGION_PX >> 4);
+            if (++changed[chunk] >= REPLACED_COLUMNS) return true;
+        }
+        return false;
+    }
+
+    public static List<String> listBackups(LayerKey surface) {
+        Path dir = worldBackups(surface.server());
+        if (!Files.isDirectory(dir)) return List.of();
+        try (Stream<Path> visits = Files.list(dir)) {
+            return visits.filter(p -> Files.isDirectory(p.resolve(sanitize(surface.dimension()))))
+                    .map(p -> p.getFileName().toString())
+                    .sorted(Comparator.reverseOrder())
+                    .toList();
+        } catch (IOException e) {
+            OpenAtlas.LOGGER.warn("Failed to list backups in {}: {}", dir, e.getMessage());
+            return List.of();
+        }
+    }
+
+    public static int swapBackup(LayerKey surface, String backup) throws IOException {
+        Path from = worldBackups(surface.server()).resolve(backup).resolve(sanitize(surface.dimension()));
+        Path to = layerDir(surface);
+        List<Path> regions;
+        try (Stream<Path> files = Files.walk(from)) {
+            regions = files.filter(p -> p.getFileName().toString().endsWith(".png")).toList();
+        }
+        for (Path saved : regions) {
+            Path live = to.resolve(from.relativize(saved).toString());
+            String name = saved.getFileName().toString();
+            String base = name.substring(0, name.length() - ".png".length());
+            Files.createDirectories(live.getParent());
+            swap(saved.resolveSibling(base + ".hgt"), live.resolveSibling(base + ".hgt"));
+            swap(saved, live);
+            unlink(live.resolveSibling(base + ".mip.png"));
+            for (MipCache level : MipCache.LEVELS) unlink(live.resolveSibling(base + ".mip" + level.shift + ".png"));
+        }
+        return regions.size();
+    }
+
+    private static void swap(Path saved, Path live) throws IOException {
+        Path held = saved.resolveSibling(saved.getFileName() + ".tmp");
+        if (Files.exists(live)) Files.move(live, held);
+        if (Files.exists(saved)) Files.move(saved, live);
+        if (Files.exists(held)) Files.move(held, saved);
     }
 
     public static List<int[]> listRegions(LayerKey key) {

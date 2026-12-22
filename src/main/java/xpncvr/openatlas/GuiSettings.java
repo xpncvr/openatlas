@@ -49,7 +49,7 @@ public class GuiSettings extends Screen {
         y += 24;
         addRenderableWidget(Button.builder(Component.literal("Open map folder"), b -> openFolder())
                 .bounds(x, y, 150, 20).build());
-        if (MapSession.joined()) {
+        if (MapSession.joined() && MapSession.seedKnown()) {
             toggle(x + 160, y, "Detect worlds by seed", MapSession::seedDetection, MapSession::setSeedDetection);
         }
 
@@ -90,8 +90,8 @@ public class GuiSettings extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
-        super.extractRenderState(g, mouseX, mouseY, delta);
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        super.extractRenderState(g);
         g.centeredText(font, title, width / 2, 15, 0xFFFFFFFF);
     }
 

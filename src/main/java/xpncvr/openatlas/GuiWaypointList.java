@@ -99,7 +99,8 @@ public class GuiWaypointList extends Screen {
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX(), mouseY = g.mouseY();
         int cx = width / 2;
         int left = cx - 160, right = cx + 160;
         g.centeredText(font, title, cx, 8, 0xFFFFFFFF);
@@ -134,7 +135,7 @@ public class GuiWaypointList extends Screen {
         g.disableScissor();
         if (rows.isEmpty()) g.centeredText(font, "No waypoints", cx, listTop + 10, 0xFF808080);
 
-        super.extractRenderState(g, mouseX, mouseY, delta);
+        super.extractRenderState(g);
     }
 
     private static int contrastText(int color) {

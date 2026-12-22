@@ -1,6 +1,5 @@
 package xpncvr.openatlas;
 
-import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.world.phys.Vec3;
@@ -21,7 +20,7 @@ public final class WaypointHud {
         camPos = pos;
     }
 
-    public static void extract(GuiGraphicsExtractor g, DeltaTracker delta) {
+    public static void extract(GuiGraphicsExtractor g) {
         Minecraft mc = Minecraft.getInstance();
         Settings cfg = Settings.INSTANCE;
         if (!cfg.showWorldWaypoints || camPos == null || mc.level == null || mc.player == null || mc.gui.hud.isHidden()) return;
